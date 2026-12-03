@@ -22,6 +22,8 @@ class AirPodsService : Service() {
     private var overlayText: TextView? = null
     private var scanner: BluetoothLeScanner? = null
     private var text = "Waiting for AirPods…"
+    private var seen = 0
+    private var gotData = false
 
     private val acl = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
@@ -30,10 +32,11 @@ class AirPodsService : Service() {
                     i.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
                 else @Suppress("DEPRECATION") i.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
             val name = try { dev?.name } catch (e: SecurityException) { null }
-            // Change this filter if you renamed your AirPods to something without "AirPods"
             if (name?.contains("pods", ignoreCase = true) != true) return
             if (i.action == BluetoothDevice.ACTION_ACL_CONNECTED) {
                 text = "Connected – reading battery…"
+                gotData = false
+                seen = 0
                 showOverlay()
                 startScan()
             } else {
@@ -45,9 +48,18 @@ class AirPodsService : Service() {
 
     private val scanCb = object : ScanCallback() {
         override fun onScanResult(type: Int, r: ScanResult) {
-            if (r.rssi < -65) return // only the pair closest to the phone
             val data = r.scanRecord?.getManufacturerSpecificData(0x004C) ?: return
-            val s = PodsParser.parse(data) ?: return
+            seen++
+            val s = PodsParser.parse(data)
+            if (s == null) {
+                if (!gotData && seen % 5 == 1) {
+                    text = "Scanning… saw $seen Apple signals, none with battery yet\nTry opening the case lid or taking a pod out"
+                    render()
+                }
+                return
+            }
+            if (r.rssi < -85) return
+            gotData = true
             val t = s.describe()
             if (t != text) { text = t; render() }
         }
@@ -78,12 +90,10 @@ class AirPodsService : Service() {
         try {
             val adapter = (getSystemService(BLUETOOTH_SERVICE) as BluetoothManager).adapter
             if (adapter == null || !adapter.isEnabled) return
-            scanner?.stopScan(scanCb)
+            try { scanner?.stopScan(scanCb) } catch (_: Exception) {}
             scanner = adapter.bluetoothLeScanner
-            val filter = ScanFilter.Builder()
-                .setManufacturerData(0x004C, byteArrayOf(0x07, 0x19), byteArrayOf(-1, -1)).build()
-            val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_BALANCED).build()
-            scanner?.startScan(listOf(filter), settings, scanCb)
+            val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
+            scanner?.startScan(null, settings, scanCb)
         } catch (e: SecurityException) { /* permission not granted yet */ }
     }
 
@@ -118,14 +128,16 @@ class AirPodsService : Service() {
         val close = Button(this).apply {
             this.text = "✕"; setTextColor(Color.WHITE)
             setBackgroundColor(Color.TRANSPARENT)
-            setOnClickListener { hideOverlay() } // only the user closing it removes the popup
+            setOnClickListener { hideOverlay() }
         }
+        val r = dp(24).toFloat()
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(20), dp(12), dp(8), dp(12))
+            setPadding(dp(24), dp(16), dp(12), dp(16))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#F2222222")); cornerRadius = dp(24).toFloat()
+                setColor(Color.parseColor("#F2222222"))
+                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
             }
             addView(tv, LinearLayout.LayoutParams(0, -2, 1f))
             addView(close, LinearLayout.LayoutParams(dp(48), dp(48)))
@@ -133,13 +145,11 @@ class AirPodsService : Service() {
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            y = dp(72); x = 0
-            horizontalMargin = 0.04f
+            y = 0; x = 0
         }
         wm.addView(row, lp)
         overlay = row; overlayText = tv
