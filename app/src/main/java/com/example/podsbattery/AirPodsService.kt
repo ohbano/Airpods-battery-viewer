@@ -15,6 +15,14 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.*
 
+fun isPodsLike(dev: BluetoothDevice?): Boolean {
+    val name = try { dev?.name } catch (e: SecurityException) { null }
+    val audio = try {
+        dev?.bluetoothClass?.majorDeviceClass == BluetoothClass.Device.Major.AUDIO_VIDEO
+    } catch (e: SecurityException) { false }
+    return audio || name?.contains("pods", ignoreCase = true) == true
+}
+
 class AirPodsService : Service() {
     private lateinit var nm: NotificationManager
     private lateinit var wm: WindowManager
@@ -23,6 +31,7 @@ class AirPodsService : Service() {
     private var scanner: BluetoothLeScanner? = null
     private var text = "Waiting for AirPods…"
     private var seen = 0
+    private var total = 0
     private var gotData = false
 
     private val acl = object : BroadcastReceiver() {
@@ -31,16 +40,14 @@ class AirPodsService : Service() {
                 if (Build.VERSION.SDK_INT >= 33)
                     i.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
                 else @Suppress("DEPRECATION") i.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
-            val name = try { dev?.name } catch (e: SecurityException) { null }
-            if (name?.contains("pods", ignoreCase = true) != true) return
+            if (!isPodsLike(dev)) return
             if (i.action == BluetoothDevice.ACTION_ACL_CONNECTED) {
                 text = "Connected – reading battery…"
-                gotData = false
-                seen = 0
+                gotData = false; seen = 0; total = 0
                 showOverlay()
                 startScan()
             } else {
-                text = "AirPods disconnected (last known below)\n" + text.substringAfter('\n', "")
+                text = "Disconnected (last known below)\n" + text.substringAfter('\n', "")
             }
             render()
         }
@@ -48,20 +55,23 @@ class AirPodsService : Service() {
 
     private val scanCb = object : ScanCallback() {
         override fun onScanResult(type: Int, r: ScanResult) {
-            val data = r.scanRecord?.getManufacturerSpecificData(0x004C) ?: return
-            seen++
-            val s = PodsParser.parse(data)
-            if (s == null) {
-                if (!gotData && seen % 5 == 1) {
-                    text = "Scanning… saw $seen Apple signals, none with battery yet\nTry opening the case lid or taking a pod out"
-                    render()
-                }
-                return
+            total++
+            val data = r.scanRecord?.getManufacturerSpecificData(0x004C)
+            if (data != null) seen++
+            if (!gotData && total % 25 == 1) {
+                text = "Looking for battery data…\n$total signals seen, $seen from Apple\nOpen the case lid or put a pod in your ear"
+                render()
             }
+            if (data == null) return
+            val s = PodsParser.parse(data) ?: return
             if (r.rssi < -85) return
             gotData = true
             val t = s.describe()
             if (t != text) { text = t; render() }
+        }
+        override fun onScanFailed(errorCode: Int) {
+            text = "Scan failed (code $errorCode). Turn Bluetooth and Location on."
+            render()
         }
     }
 
@@ -172,6 +182,18 @@ class AirPodsService : Service() {
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
-        try { c.startForegroundService(Intent(c, AirPodsService::class.java)) } catch (_: Exception) {}
+        val connected = i.action == BluetoothDevice.ACTION_ACL_CONNECTED
+        if (connected) {
+            val dev: BluetoothDevice? =
+                if (Build.VERSION.SDK_INT >= 33)
+                    i.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                else @Suppress("DEPRECATION") i.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+            if (!isPodsLike(dev)) return
+        }
+        try {
+            c.startForegroundService(
+                Intent(c, AirPodsService::class.java).putExtra("show", connected)
+            )
+        } catch (_: Exception) {}
     }
 }
