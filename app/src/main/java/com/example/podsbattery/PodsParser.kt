@@ -15,7 +15,7 @@ data class PodsState(
 /** Parses Apple "proximity pairing" BLE advertisements (company id 0x004C). */
 object PodsParser {
     fun parse(d: ByteArray): PodsState? {
-        if (d.size < 27 || d[0] != 0x07.toByte()) return null
+        if (d.size < 8 || d[0] != 0x07.toByte()) return null
         fun b(i: Int) = d[i].toInt() and 0xFF
         val modelId = (b(3) shl 8) or b(4)
         val model = when (modelId) {
